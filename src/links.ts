@@ -46,7 +46,7 @@ const rules: ShareRule[] = [
   { brand: "quark", hosts: /^pan\.quark\.cn$/, id: /^[a-z0-9]+$/i, canonical: "https://pan.quark.cn/s/", pass: ["passcode", "pwd"], fragmentPass: true },
   { brand: "uc", hosts: /^drive\.uc\.cn$/, id: /^[a-z0-9]+$/i, canonical: "https://drive.uc.cn/s/", pass: ["passcode", "pwd"], fragmentPass: true },
   { brand: "guangya", hosts: /^(?:www\.)?guangyapan\.com$/, id: /^[a-z0-9_-]+$/i, canonical: "https://guangyapan.com/s/", pass: ["pwd", "code", "password"] },
-  { brand: "123", hosts: /^(?:www\.)?123(?:684|865|912|pan)\.(?:com|cn)$/, id: /^[a-z0-9_-]+$/i, canonical: "https://www.123pan.com/s/", pass: ["pwd", "password"] },
+  { brand: "123", hosts: /^(?:www\.)?123(?:592|684|865|912|pan)\.(?:com|cn)$/, id: /^[a-z0-9_-]+$/i, canonical: "https://www.123pan.com/s/", pass: ["pwd", "password"] },
   { brand: "tianyi", hosts: /^cloud\.189\.cn$/, id: /^[a-z0-9]+$/i, canonical: "https://cloud.189.cn/t/", pass: ["accessCode", "pwd"] },
 ];
 
@@ -93,7 +93,8 @@ export function parseSize(value: unknown): number | undefined {
 export function dateOnly(raw: string): string | undefined {
   if (!raw) return undefined;
   const ms = Date.parse(raw);
-  if (!Number.isFinite(ms)) return undefined;
+  // Ignore Go zero-time ("0001-01-01T00:00:00Z") and Unix epoch ("1970-01-01T00:00:00Z") sentinels.
+  if (!Number.isFinite(ms) || ms <= 0) return undefined;
   const result = new Date(ms).toISOString().slice(0, 10);
   return /^\d{4}-\d{2}-\d{2}$/.test(result) ? result : undefined;
 }
