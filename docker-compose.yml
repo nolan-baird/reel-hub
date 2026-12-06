@@ -1,0 +1,44 @@
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  reel-hub:
+    build: .
+    ports:
+      - "${PORT:-8787}:8787"
+    environment:
+      PORT: "8787"
+      CONNECTOR_AUTH_TOKEN: ${CONNECTOR_AUTH_TOKEN:-}
+      PANSOU_UPSTREAM_URL: ${PANSOU_UPSTREAM_URL-http://pansou:80}
+      ENABLE_IMDB_MAGNET: ${ENABLE_IMDB_MAGNET:-1}
+      TORRENTIO_BASE_URL: ${TORRENTIO_BASE_URL:-https://torrentio.strem.fun}
+      ENABLE_NYAA_MAGNET: ${ENABLE_NYAA_MAGNET:-1}
+      ENABLE_NYAA_ALL_QUERIES: ${ENABLE_NYAA_ALL_QUERIES:-0}
+      NYAA_BASE_URL: ${NYAA_BASE_URL:-https://nyaa.si}
+      ENABLE_XUNLEI_SUBTITLES: ${ENABLE_XUNLEI_SUBTITLES:-1}
+    depends_on:
+      - pansou
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/healthz').then(r => {if (!r.ok) process.exit(1)}, () => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging: *logging
+    restart: unless-stopped
+
+  pansou:
+    image: ${PANSOU_IMAGE:-ghcr.io/fish2018/pansou-web:latest}
+    env_file:
+      - deploy/pansou.channels.env
+    environment:
+      HTTP_PROXY: ${HTTP_PROXY:-}
+      HTTPS_PROXY: ${HTTPS_PROXY:-}
+      NO_PROXY: ${NO_PROXY:-localhost,127.0.0.1,pansou,reel-hub}
+      http_proxy: ${http_proxy:-${HTTP_PROXY:-}}
+      https_proxy: ${https_proxy:-${HTTPS_PROXY:-}}
+      no_proxy: ${no_proxy:-${NO_PROXY:-localhost,127.0.0.1,pansou,reel-hub}}
+    logging: *logging
+    restart: unless-stopped

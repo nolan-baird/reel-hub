@@ -1,0 +1,7 @@
+.git
+.env
+node_modules
+dist
+.npm-cache
+.tmp
+coverage
