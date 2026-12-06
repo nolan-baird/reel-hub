@@ -211,4 +211,35 @@ describe("search adapters over HTTP", () => {
       expect(attempt).toBe(2);
     });
   });
+
+  it("caps simultaneous outbound upstream fetches across multi-adapter fan-out at 8", async () => {
+    let active = 0;
+    let peak = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const fetcher = vi.fn<typeof fetch>(async (input) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      try {
+        await gate;
+        const url = new URL(String(input));
+        if (url.pathname === "/api/search") return Response.json({ code: 0, data: { total: 0 } });
+        if (url.pathname.startsWith("/stream/")) return Response.json({ streams: [] });
+        return new Response(rss());
+      } finally {
+        active -= 1;
+      }
+    });
+    const config = loadConfig({ ...off, PANSOU_UPSTREAM_URL: "http://pansou", ENABLE_IMDB_MAGNET: "1", ENABLE_NYAA_MAGNET: "1" });
+    await serve(createHub(config, { fetch: fetcher, pansouPollMs: 0 }), async (base) => {
+      const animeQuery = { keyword, mediaContext: { tmdbId: 12, imdbId: context.imdbId, mediaType: "anime", season: 1 } };
+      // 4 inbound searches * 3 adapters = 12 attempted upstream calls; at most 8 may enter fetcher concurrently.
+      const pending = Array.from({ length: 4 }, () => post(base, "/search", animeQuery).then((res) => res.json()));
+      await vi.waitFor(() => expect(active).toBe(8));
+      release();
+      const replies = await Promise.all(pending);
+      expect(peak).toBe(8);
+      expect(replies.some((reply) => reply.reason === "rate_limited")).toBe(true);
+    });
+  });
 });

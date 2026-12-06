@@ -99,7 +99,7 @@ function send(res: ServerResponse, status: number, value: unknown, cap = 2 * MiB
 function digest(value: string): Buffer { return createHash("sha256").update(value, "utf8").digest(); }
 
 export function createHub(config: Config, deps: Dependencies = {}) {
-  const fetcher = deps.fetch ?? fetch;
+  const rawFetcher = deps.fetch ?? fetch;
   const refs = deps.refs ?? new SubtitleRefs();
   const manifest = manifestFor(config);
   const auth = config.authToken ? digest(`Bearer ${config.authToken}`) : undefined;
@@ -114,6 +114,8 @@ export function createHub(config: Config, deps: Dependencies = {}) {
       inflight -= 1;
     }
   }
+
+  const fetcher: Fetch = (input, init) => withUpstreamSlot(() => rawFetcher(input, init));
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const disconnect = new AbortController();
@@ -131,7 +133,7 @@ export function createHub(config: Config, deps: Dependencies = {}) {
       send(res, 200, manifest, 16 * KiB);
     } else if (req.method === "POST" && path === "/search") {
       const query = await readRequest(req, mediaRequest);
-      const reply = await withUpstreamSlot(() => searchMedia(config, query, fetcher, deps.pansouPollMs, disconnect.signal)).catch(
+      const reply = await searchMedia(config, query, fetcher, deps.pansouPollMs, disconnect.signal).catch(
         (error: unknown) => ({ status: "fault" as const, results: [] as const, reason: classifyFault(error) }),
       );
       send(res, 200, mediaResponse.parse(reply));
@@ -142,7 +144,7 @@ export function createHub(config: Config, deps: Dependencies = {}) {
         return;
       }
       const signal = AbortSignal.any([disconnect.signal, AbortSignal.timeout(UPSTREAM_TIMEOUT)]);
-      const reply = await withUpstreamSlot(() => searchSubtitles(query, refs, fetcher, signal)).then(
+      const reply = await searchSubtitles(query, refs, fetcher, signal).then(
         (results) => ({ status: "ok" as const, results }),
         (error: unknown) => ({ status: "fault" as const, results: [] as const, reason: classifyFault(error) }),
       );
@@ -152,7 +154,7 @@ export function createHub(config: Config, deps: Dependencies = {}) {
       const route = config.xunlei && refs.get(ref);
       if (!route) throw new HttpError(404, "ref_not_found");
       const signal = AbortSignal.any([disconnect.signal, AbortSignal.timeout(UPSTREAM_TIMEOUT)]);
-      const subtitle = await withUpstreamSlot(() => fetchSubtitle(route, fetcher, signal)).catch((error: unknown) => {
+      const subtitle = await fetchSubtitle(route, fetcher, signal).catch((error: unknown) => {
         const reason = classifyFault(error);
         throw new HttpError(reason === "timeout" ? 504 : reason === "rate_limited" ? 429 : 502, reason);
       });
