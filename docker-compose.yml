@@ -8,8 +8,9 @@ services:
   reel-hub:
     build: .
     ports:
-      - "${PORT:-8787}:8787"
+      - "${BIND_HOST:-127.0.0.1}:${PORT:-8787}:8787"
     environment:
+      HOST: "0.0.0.0"
       PORT: "8787"
       CONNECTOR_AUTH_TOKEN: ${CONNECTOR_AUTH_TOKEN:-}
       PANSOU_UPSTREAM_URL: ${PANSOU_UPSTREAM_URL-http://pansou:80}

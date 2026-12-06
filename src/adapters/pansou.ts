@@ -74,9 +74,10 @@ export async function searchPansou(
       }, MAX_JSON_BYTES);
       batch = collect(payload, channels);
     } catch (error) {
+      signal.throwIfAborted();
       // A failed completion poll must not discard candidates already collected.
       if (hits.size) break;
-      throw signal.aborted ? signal.reason : error;
+      throw error;
     }
     const previousSize = hits.size;
     for (const hit of batch) {

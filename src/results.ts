@@ -4,11 +4,19 @@ export function hitKey(hit: MediaHit): string {
   return hit.kind === "magnet" ? hit.infoHash : `${hit.brand}:${hit.url.slice(hit.url.lastIndexOf("/") + 1)}`;
 }
 
+function isFallbackShareTitle(title: string, url: string): boolean {
+  const shareId = url.slice(url.lastIndexOf("/") + 1);
+  return !title || title === "Untitled" || title === shareId;
+}
+
 export function mergeHit(old: MediaHit | undefined, hit: MediaHit): MediaHit {
   if (!old) return hit;
   if (old.kind === "share" && hit.kind === "share") {
-    if (hit.password && !old.password) return { ...hit, sizeBytes: hit.sizeBytes ?? old.sizeBytes, postedAt: hit.postedAt ?? old.postedAt };
-    return { ...old, sizeBytes: old.sizeBytes ?? hit.sizeBytes, postedAt: old.postedAt ?? hit.postedAt };
+    const bestTitle = !isFallbackShareTitle(old.title, old.url) ? old.title : hit.title;
+    if (hit.password && !old.password) {
+      return { ...hit, title: bestTitle, sizeBytes: hit.sizeBytes ?? old.sizeBytes, postedAt: hit.postedAt ?? old.postedAt };
+    }
+    return { ...old, title: bestTitle, sizeBytes: old.sizeBytes ?? hit.sizeBytes, postedAt: old.postedAt ?? hit.postedAt };
   }
   if (old.kind === "magnet" && hit.kind === "magnet") {
     const better = (hit.seeders ?? -1) > (old.seeders ?? -1)

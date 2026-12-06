@@ -13,12 +13,13 @@ import {
 } from "./protocol.js";
 import type { MediaHit, MediaQuery, MediaResponse } from "./protocol.js";
 import { deduplicate } from "./results.js";
-import { classifyFault, UPSTREAM_TIMEOUT, utf8 } from "./upstream.js";
+import { classifyFault, UpstreamFault, UPSTREAM_TIMEOUT, utf8 } from "./upstream.js";
 import type { Fetch } from "./upstream.js";
 
 const KiB = 1024;
 const MiB = KiB * KiB;
 const REQUEST_BYTES = 4 * KiB;
+const MAX_INFLIGHT_UPSTREAM = 8;
 
 interface Dependencies {
   fetch?: Fetch;
@@ -102,6 +103,17 @@ export function createHub(config: Config, deps: Dependencies = {}) {
   const refs = deps.refs ?? new SubtitleRefs();
   const manifest = manifestFor(config);
   const auth = config.authToken ? digest(`Bearer ${config.authToken}`) : undefined;
+  let inflight = 0;
+
+  async function withUpstreamSlot<T>(fn: () => Promise<T>): Promise<T> {
+    if (inflight >= MAX_INFLIGHT_UPSTREAM) throw new UpstreamFault("rate_limited");
+    inflight += 1;
+    try {
+      return await fn();
+    } finally {
+      inflight -= 1;
+    }
+  }
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const disconnect = new AbortController();
@@ -119,7 +131,9 @@ export function createHub(config: Config, deps: Dependencies = {}) {
       send(res, 200, manifest, 16 * KiB);
     } else if (req.method === "POST" && path === "/search") {
       const query = await readRequest(req, mediaRequest);
-      const reply = await searchMedia(config, query, fetcher, deps.pansouPollMs, disconnect.signal);
+      const reply = await withUpstreamSlot(() => searchMedia(config, query, fetcher, deps.pansouPollMs, disconnect.signal)).catch(
+        (error: unknown) => ({ status: "fault" as const, results: [] as const, reason: classifyFault(error) }),
+      );
       send(res, 200, mediaResponse.parse(reply));
     } else if (req.method === "POST" && path === "/subtitles/search") {
       const query = await readRequest(req, subtitleRequest);
@@ -128,9 +142,9 @@ export function createHub(config: Config, deps: Dependencies = {}) {
         return;
       }
       const signal = AbortSignal.any([disconnect.signal, AbortSignal.timeout(UPSTREAM_TIMEOUT)]);
-      const reply = await searchSubtitles(query, refs, fetcher, signal).then(
-        (results) => ({ status: "ok", results }),
-        (error: unknown) => ({ status: "fault", results: [], reason: classifyFault(error) }),
+      const reply = await withUpstreamSlot(() => searchSubtitles(query, refs, fetcher, signal)).then(
+        (results) => ({ status: "ok" as const, results }),
+        (error: unknown) => ({ status: "fault" as const, results: [] as const, reason: classifyFault(error) }),
       );
       send(res, 200, subtitleResponse.parse(reply), 128 * KiB);
     } else if (req.method === "POST" && path === "/subtitles/fetch") {
@@ -138,9 +152,9 @@ export function createHub(config: Config, deps: Dependencies = {}) {
       const route = config.xunlei && refs.get(ref);
       if (!route) throw new HttpError(404, "ref_not_found");
       const signal = AbortSignal.any([disconnect.signal, AbortSignal.timeout(UPSTREAM_TIMEOUT)]);
-      const subtitle = await fetchSubtitle(route, fetcher, signal).catch((error: unknown) => {
+      const subtitle = await withUpstreamSlot(() => fetchSubtitle(route, fetcher, signal)).catch((error: unknown) => {
         const reason = classifyFault(error);
-        throw new HttpError(reason === "timeout" ? 504 : 502, reason);
+        throw new HttpError(reason === "timeout" ? 504 : reason === "rate_limited" ? 429 : 502, reason);
       });
       send(res, 200, fetchResponse.parse(subtitle), 8 * MiB);
     } else {

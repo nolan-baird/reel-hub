@@ -79,5 +79,5 @@ export function str(value: unknown): string {
 }
 
 export function label(value: string, max: number): string {
-  return value.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ").trim().slice(0, max).trimEnd();
+  return value.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ").trim().slice(0, max).replace(/[\uD800-\uDBFF]$/u, "").trimEnd();
 }

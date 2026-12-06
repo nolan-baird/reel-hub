@@ -12,7 +12,7 @@ const TTL_MS = 60 * 60_000;
 const MAX_REFS = 4096;
 
 type Route = { url: string; filename: string };
-type Row = { route: Route; rank: number; hit: Omit<SubtitleHit, "ref"> };
+type Row = { route: Route; rank: number; rawTitle: string; hit: Omit<SubtitleHit, "ref"> };
 
 export function sanitizeSubtitleUrl(raw: string): URL | undefined {
   const value = raw.trim();
@@ -91,7 +91,7 @@ async function queryOnce(keyword: string, fetcher: Fetch, signal: AbortSignal): 
     const voteScore = typeof raw.score === "number" && Number.isFinite(raw.score) && raw.score > 0 ? raw.score : undefined;
     const scriptBonus = /双语/.test(lang) ? 40 : /简体/.test(lang) ? 30 : /繁体|中文/.test(lang) ? 20 : 0;
     const rank = (voteScore ?? 0) + scriptBonus + (ext === "ass" ? 6 : ext === "srt" ? 4 : 0) - (/HDTS|CAM|TS\b/i.test(title) ? 25 : 0);
-    rows.push({ route: { url: safeUrl.href, filename }, rank, hit: { title, lang, voteScore, releaseSite: label(`迅雷字幕${str(raw.extra_name)}`, 128) } });
+    rows.push({ route: { url: safeUrl.href, filename }, rank, rawTitle: `${simple} ${name}`, hit: { title, lang, voteScore, releaseSite: label(`迅雷字幕${str(raw.extra_name)}`, 128) } });
   }
   return rows;
 }
@@ -103,17 +103,23 @@ export async function searchSubtitles(query: SubtitleQuery, refs: SubtitleRefs, 
   const tagged = /S\d{1,2}E\d{1,3}/i.test(keyword);
   const primary = episodic && !tagged ? `${keyword} S${String(season).padStart(2, "0")}E${String(episode ?? 1).padStart(2, "0")}` : keyword;
   const matchesEpisode = (row: Row) => {
-    if (!episodic || episode === undefined) return true;
-    const tag = /S(\d{1,2})E(\d{1,3})/i.exec(row.hit.title);
-    return !tag || (Number(tag[1]) === season && Number(tag[2]) === episode);
+    if (!episodic) return true;
+    const epTag = /S(\d{1,2})E(\d{1,3})/i.exec(row.rawTitle);
+    if (epTag) {
+      if (Number(epTag[1]) !== season) return false;
+      return episode === undefined || Number(epTag[2]) === episode;
+    }
+    const seasonOnlyTag = /(?:^|[^a-z0-9])S(\d{1,2})(?!\d)/i.exec(row.rawTitle);
+    return !seasonOnlyTag || Number(seasonOnlyTag[1]) === season;
   };
   let rows = (await queryOnce(primary, fetcher, signal)).filter(matchesEpisode);
   if (primary !== keyword && (episode === undefined || rows.length === 0)) {
     rows.sort((a, b) => b.rank - a.rank);
     try {
       const fallback = (await queryOnce(keyword, fetcher, signal)).filter(matchesEpisode);
-      rows = [...rows.slice(0, Math.ceil(MAX_RESULTS / 2)), ...fallback];
+      rows = [...rows.slice(0, Math.ceil(MAX_RESULTS / 2)), ...fallback, ...rows.slice(Math.ceil(MAX_RESULTS / 2))];
     } catch (error) {
+      signal.throwIfAborted();
       if (rows.length === 0) throw error;
     }
   }

@@ -60,8 +60,12 @@ export function parseShare(raw: string): { brand: ShareBrand; id: string; url: s
     ? url.searchParams.get("code")
     : (rule.brand === "tianyi" ? /^\/t\/([^/]+)\/?$/ : /^\/s\/([^/]+)\/?$/).exec(url.pathname)?.[1];
   if (!id || id.length > 128 || !rule.id.test(id)) return undefined;
-  const params = rule.fragmentPass && !url.search ? new URLSearchParams(url.hash.slice(1)) : url.searchParams;
-  const password = rule.pass.map((key) => passcode(params.get(key) ?? "")).find(Boolean);
+  const fromQuery = rule.pass.map((key) => passcode(url.searchParams.get(key) ?? "")).find(Boolean);
+  const fromFragment =
+    !fromQuery && rule.fragmentPass && url.hash.length > 1
+      ? rule.pass.map((key) => passcode(new URLSearchParams(url.hash.slice(1)).get(key) ?? "")).find(Boolean)
+      : undefined;
+  const password = fromQuery ?? fromFragment;
   return { brand: rule.brand, id, url: rule.canonical + id, ...(password ? { password } : {}) };
 }
 

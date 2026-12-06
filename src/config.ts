@@ -1,4 +1,5 @@
 export interface Config {
+  host: string;
   port: number;
   authToken: string;
   pansou?: string;
@@ -17,10 +18,12 @@ function baseUrl(value: string, name: string): string {
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  const host = env.HOST?.trim() || "127.0.0.1";
   const port = Number(env.PORT || "8787");
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("PORT must be an integer from 1 to 65535");
   const pansou = env.PANSOU_UPSTREAM_URL?.trim();
   return {
+    host,
     port,
     authToken: env.CONNECTOR_AUTH_TOKEN ?? "",
     pansou: pansou ? baseUrl(pansou, "PANSOU_UPSTREAM_URL") : undefined,

@@ -22,7 +22,7 @@ function unescapeXml(text: string): string {
 export function parseNyaaRss(xml: string): MagnetHit[] {
   const stack: string[] = [];
   const hits: MagnetHit[] = [];
-  const tag = /<(\/?)([\w:.-]+)(?:[^<>"']|"[^"]*"|'[^']*')*>/y;
+  const tag = /<(\/?)([\w:.-]+)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/y;
   let cursor = 0;
   let root = false;
   let channel = false;
@@ -41,12 +41,12 @@ export function parseNyaaRss(xml: string): MagnetHit[] {
     if (!stack.length && text.trim()) fail();
     append(unescapeXml(text));
     if (next === -1) break;
-    if (xml.startsWith("<!--", next) || xml.startsWith("<![CDATA[", next) || xml.startsWith("<?xml ", next)) {
+    if (xml.startsWith("<!--", next) || xml.startsWith("<![CDATA[", next) || xml.startsWith("<?", next)) {
       const comment = xml.startsWith("<!--", next);
       const cdata = xml.startsWith("<![CDATA[", next);
-      if ((cdata && !stack.length) || (!comment && !cdata && root)) fail();
-      const prefix = comment ? 4 : cdata ? 9 : 6;
-      const suffix = comment ? "-->" : cdata ? "]]>" : "?>";
+      if (cdata && !stack.length) fail();
+      if (!comment && !cdata && xml.startsWith("<?xml", next) && /^<\?xml(?=[\s?])/i.test(xml.slice(next)) && root) fail();
+      const [prefix, suffix] = comment ? [4, "-->"] : cdata ? [9, "]>".padStart(3, "]")] : [2, "?>"];
       const end = xml.indexOf(suffix, next + prefix);
       if (end === -1) fail();
       if (cdata) append(xml.slice(next + prefix, end));
