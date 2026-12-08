@@ -82,6 +82,38 @@ it("searches and fetches GB18030 and UTF-16LE over HTTP, never exposing subtitle
   });
 });
 
+it("returns well-formed Xunlei search labels even with escaped lone surrogates", async () => {
+  const fetcher = vi.fn<typeof fetch>(async () => Response.json({ code: 0, data: [{
+    url: gbUrl,
+    name: "Clip\ud83dOne\0😀.srt",
+    languages: ["Tag\udc00Test"],
+    extra_name: " Source\ud83dOne\udc00Two\0!",
+  }] }));
+  await serve(createHub(loadConfig({}), { fetch: fetcher }), async (base) => {
+    const response = await post(base, "/subtitles/search", { keyword: "Clip" });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ status: "ok", results: [{
+      title: "Clip�One 😀.srt",
+      lang: "Tag�Test",
+      releaseSite: "迅雷字幕 Source�One�Two !",
+      ref: expect.stringMatching(/^[A-Za-z0-9_-]{24}$/),
+    }] });
+  });
+});
+
+it("keeps subtitle filenames well-formed when truncation splits a pair", async () => {
+  const stem = "X".repeat(173);
+  const fetcher = vi.fn<typeof fetch>(async (input) => new URL(String(input)).hostname === oracle
+    ? Response.json({ code: 0, data: [{ url: gbUrl, name: `${stem}😀.srt` }] })
+    : new Response(common));
+  await serve(createHub(loadConfig({}), { fetch: fetcher }), async (base) => {
+    const search = await (await post(base, "/subtitles/search", { keyword: "Clip" })).json();
+    const response = await post(base, "/subtitles/fetch", { ref: search.results[0].ref });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ filename: `${stem}�.srt`, text: common });
+  });
+});
+
 it("rejects URL lookalikes, credentials, ports, path traversal, and non-text formats", () => {
   for (const url of [
     "https://geilijiasu.com/a.srt", "https://evilgeilijiasu.com/a.srt", "https://a.sandai.net.evil.example/a.srt",

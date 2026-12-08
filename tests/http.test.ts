@@ -80,7 +80,80 @@ it("validates schemas and enforces 4 KiB for fixed-length and streamed bodies", 
   });
 });
 
+it("rejects malformed UTF-8 in an incoming search before calling an upstream", async () => {
+  const upstream = vi.fn();
+  await serve(createHub(loadConfig({ ...off, PANSOU_UPSTREAM_URL: "http://pansou" }), { fetch: upstream }), async (base) => {
+    // Valid JSON and schema if decoded lossily, so the UTF-8 check must reject it.
+    const response = await fetch(`${base}/search`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: Buffer.concat([Buffer.from('{"keyword":"Clip '), Buffer.from([0xe9]), Buffer.from('..."}')]),
+    });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "invalid_request" });
+    expect(upstream).not.toHaveBeenCalled();
+  });
+});
+
 describe("search adapters over HTTP", () => {
+  it("keeps PanSou share and magnet results when a note contains truncated UTF-8", async () => {
+    const links = [
+      { url: "https://pan.quark.cn/s/Clip1", note: "Clip CUT_HERE..." },
+      { url: "https://drive.uc.cn/s/Clip2", note: "Alternate Clip" },
+      { url: `magnet:?xt=urn:btih:${hash}`, note: "Clip 1080p" },
+      { url: `magnet:?xt=urn:btih:${otherHash}`, note: "Clip 4K" },
+    ];
+    const [before, after] = JSON.stringify({ code: 0, data: { results: [{ links }] } }).split("CUT_HERE");
+    const payload = Buffer.concat([Buffer.from(before!), Buffer.from([0xe9]), Buffer.from(after!)]);
+    const upstream = createServer((req, res) => {
+      if (req.method !== "POST" || req.url !== "/api/search") {
+        res.writeHead(404).end();
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" }).end(payload);
+    });
+    await serve(upstream, async (origin) => {
+      const config = loadConfig({ ...off, PANSOU_UPSTREAM_URL: origin });
+      await serve(createHub(config, { pansouPollMs: 0 }), async (base) => {
+        const response = await post(base, "/search", { keyword: "Clip" });
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ status: "ok", results: [
+          { kind: "share", brand: "quark", url: links[0]!.url, title: "Clip �..." },
+          { kind: "share", brand: "uc", url: links[1]!.url, title: "Alternate Clip" },
+          { kind: "magnet", infoHash: hash, title: "Clip 1080p" },
+          { kind: "magnet", infoHash: otherHash, title: "Clip 4K" },
+        ] });
+      });
+    });
+  });
+
+  it("returns well-formed PanSou and Torrentio titles and drops malformed passcodes", async () => {
+    // JSON.stringify puts the lone surrogates on the wire as Unicode escapes.
+    const upstream = createServer((req, res) => {
+      if (req.url === "/api/search") {
+        json(res, { code: 0, data: { results: [{ title: "Clip\ud83dOne\0😀", links: [
+          { url: "https://115.com/s/Clip1", password: "ab\udc00cd" },
+          { url: "https://pan.quark.cn/s/Clip2?pwd=good", password: "ab\ud83dcd" },
+        ] }] } });
+      } else if (req.url === "/stream/movie/tt1234567.json") {
+        json(res, { streams: [{ title: "Clip\udc00Two\u202e1080p", infoHash: hash }] });
+      } else {
+        res.writeHead(404).end();
+      }
+    });
+    await serve(upstream, async (origin) => {
+      const config = loadConfig({ ...off, PANSOU_UPSTREAM_URL: origin, TORRENTIO_BASE_URL: origin, ENABLE_IMDB_MAGNET: "1" });
+      await serve(createHub(config, { pansouPollMs: 0 }), async (base) => {
+        const response = await post(base, "/search", { keyword: "Clip", mediaContext: { ...context, mediaType: "movie" } });
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ status: "ok", results: [
+          { kind: "share", brand: "115", url: "https://115.com/s/Clip1", title: "Clip�One 😀" },
+          { kind: "share", brand: "quark", url: "https://pan.quark.cn/s/Clip2", title: "Clip�One 😀", password: "good" },
+          { kind: "magnet", infoHash: hash, title: "Clip�Two 1080p" },
+        ] });
+      });
+    });
+  });
+
   it("fans out concurrently and deduplicates all six share brands and three magnet sources", async () => {
     const links = [
       { type: "magnet", url: "http://115cdn.com/s/ABC?x=1" },

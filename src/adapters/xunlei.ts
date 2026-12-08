@@ -28,7 +28,7 @@ function filenameFor(rawName: string, url: URL, ext: string): string {
   const value = label(rawName || fallback, 512).replace(/[\\/<>:"|?*]/g, " ").replace(/\s+/g, " ").trim();
   const stem = value.replace(TEXT_EXT, "").replace(/^[. ]+|[. ]+$/g, "");
   const safe = !stem || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(stem) ? "xunlei-subtitle" : stem;
-  return `${safe.slice(0, 174)}.${ext}`;
+  return `${safe.slice(0, 174).toWellFormed()}.${ext}`;
 }
 
 function language(languages: unknown, simple: string, raw: string): string {

@@ -71,7 +71,7 @@ export function parseShare(raw: string): { brand: ShareBrand; id: string; url: s
 
 export function passcode(value: string): string | undefined {
   const clean = value.trim();
-  return clean.length && clean.length <= 128 && !/[\p{Cc}\p{Bidi_Control}]/u.test(clean) ? clean : undefined;
+  return clean.length && clean.length <= 128 && !/[\p{Cc}\p{Bidi_Control}\uD800-\uDFFF]/u.test(clean) ? clean : undefined;
 }
 
 export function intValue(value: unknown): number | undefined {

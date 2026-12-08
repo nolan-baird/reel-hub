@@ -1,6 +1,6 @@
 import { dateOnly, intValue, mediaTitle, parseSize } from "../links.js";
 import type { MagnetHit } from "../protocol.js";
-import { UpstreamFault, upstreamBytes, utf8 } from "../upstream.js";
+import { UpstreamFault, upstreamBytes, utf8Lossy } from "../upstream.js";
 import type { Fetch } from "../upstream.js";
 
 const MAX_RSS_BYTES = 512 * 1024;
@@ -93,7 +93,7 @@ export function parseNyaaRss(xml: string): MagnetHit[] {
 export async function searchNyaa(base: string, keyword: string, fetcher: Fetch, signal: AbortSignal): Promise<MagnetHit[]> {
   const url = new URL(`${base}/`);
   url.search = new URLSearchParams({ page: "rss", q: keyword, c: "1_0", f: "0" }).toString();
-  return parseNyaaRss(utf8(await upstreamBytes(fetcher, url, {
+  return parseNyaaRss(utf8Lossy(await upstreamBytes(fetcher, url, {
     signal, headers: { Accept: "application/rss+xml, application/xml" },
   }, MAX_RSS_BYTES)));
 }

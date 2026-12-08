@@ -61,10 +61,15 @@ export function utf8(bytes: Uint8Array): string {
   }
 }
 
+/** Search upstreams can truncate text at a byte boundary. */
+export function utf8Lossy(bytes: Uint8Array): string {
+  return new TextDecoder("utf-8").decode(bytes);
+}
+
 export async function upstreamJson(fetcher: Fetch, url: string | URL, init: RequestInit & { signal: AbortSignal }, cap: number): Promise<unknown> {
   const bytes = await upstreamBytes(fetcher, url, init, cap);
   try {
-    return JSON.parse(utf8(bytes));
+    return JSON.parse(utf8Lossy(bytes));
   } catch {
     throw new UpstreamFault("protocol");
   }
@@ -79,5 +84,5 @@ export function str(value: unknown): string {
 }
 
 export function label(value: string, max: number): string {
-  return value.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ").trim().slice(0, max).replace(/[\uD800-\uDBFF]$/u, "").trimEnd();
+  return value.toWellFormed().replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ").trim().slice(0, max).toWellFormed().trimEnd();
 }
