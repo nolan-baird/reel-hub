@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
+import { SUBTITLE_BYTES } from "../protocol.js";
 import type { SubtitleHit, SubtitleQuery } from "../protocol.js";
 import { decodeSubtitle, validateSubtitle } from "../subtitle-text.js";
-import { label, record, str, SUBTITLE_BYTES, UpstreamFault, upstreamBytes, upstreamJson } from "../upstream.js";
+import { classifyFault, label, record, str, UpstreamFault, upstreamBytes, upstreamDeadline, upstreamJson, warnUpstream } from "../upstream.js";
 import type { Fetch } from "../upstream.js";
 
 const ORACLE = "https://api-shoulei-ssl.xunlei.com/oracle/subtitle";
@@ -18,7 +19,7 @@ export function sanitizeSubtitleUrl(raw: string): URL | undefined {
   const value = raw.trim();
   if (!/^https:\/\//i.test(value) || value.length > 512 || /[\s\p{Cc}\\#]|\.\.|%2e/iu.test(value)) return undefined;
   const url = URL.parse(value);
-  if (!url || url.username || url.password || url.port || !TEXT_EXT.test(url.pathname)) return undefined;
+  if (!url || url.href.length > 512 || url.username || url.password || url.port || !TEXT_EXT.test(url.pathname)) return undefined;
   if (!TRUSTED_CDN_SUFFIXES.some((suffix) => url.hostname.length > suffix.length && url.hostname.endsWith(suffix))) return undefined;
   return url;
 }
@@ -96,7 +97,7 @@ async function queryOnce(keyword: string, fetcher: Fetch, signal: AbortSignal): 
   return rows;
 }
 
-export async function searchSubtitles(query: SubtitleQuery, refs: SubtitleRefs, fetcher: Fetch, signal: AbortSignal): Promise<SubtitleHit[]> {
+export async function searchSubtitles(query: SubtitleQuery, refs: SubtitleRefs, fetcher: Fetch, disconnected: AbortSignal): Promise<SubtitleHit[]> {
   const { keyword, mediaContext: context, episode } = query;
   const season = context?.mediaType !== "movie" ? context?.season : undefined;
   const episodic = season !== undefined && season > 0;
@@ -112,15 +113,16 @@ export async function searchSubtitles(query: SubtitleQuery, refs: SubtitleRefs, 
     const seasonOnlyTag = /(?:^|[^a-z0-9])S(\d{1,2})(?!\d)/i.exec(row.rawTitle);
     return !seasonOnlyTag || Number(seasonOnlyTag[1]) === season;
   };
-  let rows = (await queryOnce(primary, fetcher, signal)).filter(matchesEpisode);
+  let rows = (await queryOnce(primary, fetcher, upstreamDeadline(disconnected))).filter(matchesEpisode);
   if (primary !== keyword && (episode === undefined || rows.length === 0)) {
     rows.sort((a, b) => b.rank - a.rank);
     try {
-      const fallback = (await queryOnce(keyword, fetcher, signal)).filter(matchesEpisode);
+      const fallback = (await queryOnce(keyword, fetcher, upstreamDeadline(disconnected))).filter(matchesEpisode);
       rows = [...rows.slice(0, Math.ceil(MAX_RESULTS / 2)), ...fallback, ...rows.slice(Math.ceil(MAX_RESULTS / 2))];
     } catch (error) {
-      signal.throwIfAborted();
+      disconnected.throwIfAborted();
       if (rows.length === 0) throw error;
+      warnUpstream("xunlei", "degraded", classifyFault(error));
     }
   }
   rows.sort((a, b) => b.rank - a.rank);

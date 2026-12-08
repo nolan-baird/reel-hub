@@ -1,4 +1,4 @@
-import { hashFromMagnet, intValue, mediaTitle, parseSize } from "../links.js";
+import { intValue, mediaTitle, parseMagnet, parseSize } from "../links.js";
 import { imdbIdPattern } from "../protocol.js";
 import type { MagnetHit, MediaQuery } from "../protocol.js";
 import { record, str, UpstreamFault, upstreamJson } from "../upstream.js";
@@ -32,16 +32,15 @@ export async function searchImdb(base: string, path: string, season: number | un
     if (!record(stream)) continue;
     const rawHash = str(stream.infoHash);
     const fieldHash = /^[0-9a-f]{40}$/i.test(rawHash) ? rawHash.toLowerCase() : undefined;
-    const rawStreamUrl = str(stream.url);
-    const explicitMagnet = hashFromMagnet(rawStreamUrl, true);
-    if (fieldHash && explicitMagnet && fieldHash !== explicitMagnet) continue;
-    const infoHash = fieldHash ?? explicitMagnet;
+    const magnet = parseMagnet(str(stream.url), true);
+    if (fieldHash && magnet && fieldHash !== magnet.infoHash) continue;
+    const infoHash = fieldHash ?? magnet?.infoHash;
     if (!infoHash) continue;
     const rawTitle = str(stream.title);
     const description = str(stream.description);
     const hints = record(stream.behaviorHints) ? stream.behaviorHints : undefined;
     const filename = str(stream.filename) || (hints ? str(hints.filename) : "");
-    const magnetDn = explicitMagnet ? (URL.parse(rawStreamUrl)?.searchParams.get("dn") ?? "") : "";
+    const magnetDn = magnet?.displayName ?? "";
     if (season !== undefined && ![rawTitle, description, filename, magnetDn].some((name) => seasonPack(name, season))) continue;
     const metadata = `${rawTitle}\n${description}`;
     const seeders = intValue(/👤\s*(\d[\d,]*)/.exec(metadata)?.[1]?.replace(/,/g, "")) ?? intValue(stream.seeders);

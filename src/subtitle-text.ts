@@ -1,4 +1,5 @@
-import { SUBTITLE_BYTES, UpstreamFault } from "./upstream.js";
+import { SUBTITLE_BYTES } from "./protocol.js";
+import { UpstreamFault } from "./upstream.js";
 
 function bomlessUtf16(bytes: Uint8Array): string | undefined {
   const pairs = Math.floor(Math.min(bytes.length, 2048) / 2);
@@ -26,7 +27,8 @@ export function decodeSubtitle(bytes: Uint8Array): string {
   const bom = bytes[0] === 0xff && bytes[1] === 0xfe ? "utf-16le"
     : bytes[0] === 0xfe && bytes[1] === 0xff ? "utf-16be"
       : bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? "utf-8" : undefined;
-  const utf16 = bomlessUtf16(bytes);
+  const utf16 = bom ? undefined : bomlessUtf16(bytes);
+  // A BOM declares the encoding; only the BOM-less heuristic can fall back.
   const text = bom ? decode(bytes, bom) : (utf16 ? decode(bytes, utf16) : undefined) ?? decode(bytes, "utf-8") ?? decode(bytes, "gb18030");
   if (text === undefined) throw new UpstreamFault("protocol");
   return text.replace(/^\uFEFF+/, "").replace(/\0/g, "").replace(/\r\n?/g, "\n");

@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { expect, it, vi } from "vitest";
 import { imdbStreamPath, searchImdb } from "../src/adapters/imdb-magnet.js";
 import { parseNyaaRss, searchNyaa } from "../src/adapters/nyaa.js";
-import { hashFromMagnet, normalizeHash, parseShare, passcode } from "../src/links.js";
+import { normalizeHash, parseMagnet, parseShare, passcode } from "../src/links.js";
 import { classifyFault, label, upstreamJson } from "../src/upstream.js";
 import { serve } from "./fixture.js";
 
@@ -13,9 +13,14 @@ it("canonicalizes legitimate hashes and matches whole brand hosts and share IDs"
   expect(normalizeHash(base32.toLowerCase())).toBe(hash);
   expect(normalizeHash(hash.toUpperCase())).toBe(hash);
   expect(normalizeHash(base32.slice(1))).toBeUndefined();
-  expect(hashFromMagnet(`MAGNET:?xt=urn:btmh:abcd&xt=URN%3Abtih%3A${hash.toUpperCase()}`)).toBe(hash);
-  expect(hashFromMagnet(`magnet:?dn=test&xt=urn:btih:${hash}a`)).toBeUndefined();
+  expect(parseMagnet(`MAGNET:?xt=urn:btmh:abcd&xt=URN%3Abtih%3A${hash.toUpperCase()}&dn=[Group] Clip | 100%`)).toEqual({
+    infoHash: hash, displayName: "[Group] Clip | 100%",
+  });
+  expect(parseMagnet(`magnet:?dn=test&xt=urn:btih:${hash}a`)).toBeUndefined();
+  expect(parseMagnet("magnet://[broken")).toBeUndefined();
   expect(parseShare("https://anxia.com/s/Token?password=ABC")).toMatchObject({ brand: "115", id: "Token", password: "ABC" });
+  expect(parseShare("https://cloud.189.cn/web/share?code=Clip&accessCode=abc")).toMatchObject({ brand: "tianyi", id: "Clip", password: "abc" });
+  expect(parseShare("https://cloud.189.cn/web/share?code=First&code=Second")).toBeUndefined();
   for (const url of ["https://not123pan.com/s/good", "https://evil.example/?url=https://123pan.com/s/good", "https://guangyapan.com/s/abc/more", "https://115.com/s/Token.evil", "https://pan.quark.cn@evil.example/s/good"]) {
     expect(parseShare(url)).toBeUndefined();
   }
@@ -47,7 +52,9 @@ it("uses the movie route and never derives a hash from a playback URL", async ()
   const fetcher = vi.fn<typeof fetch>(async () => Response.json({ streams: [
     { title: "Movie", url: `https://media.example/watch/${hash}` },
     { title: "Movie", infoHash: "not-a-hash", url: "https://media.example/watch" },
-    { title: "Magnet", url: `magnet:?xt=urn:btih:${hash}` },
+    null,
+    { url: "magnet://[broken" },
+    { title: "Magnet", url: `magnet:?xt=urn:btih:${hash}&dn=[Group] Clip | 100%` },
     { title: "Valid hash", infoHash: "a0".repeat(20), url: "https://media.example/watch" },
     { title: "Audio", infoHash: "af".repeat(20), url: `magnet:?xt=urn:btih:${hash}` },
   ] }));
@@ -62,9 +69,10 @@ it("never processes DTDs; handles genuine empty RSS, comments and literal entity
     expect(() => parseNyaaRss(xml)).toThrow("protocol");
   }
   expect(parseNyaaRss(`<rss><channel><!-- <item><title>fake</title><nyaa:infoHash>${hash}</nyaa:infoHash></item> --></channel></rss>`)).toEqual([]);
-  expect(parseNyaaRss(`<rss><channel><item><title>Example &lt;tag&gt; &amp;lt; &#x4F60; &custom;</title><nyaa:infoHash>${hash}</nyaa:infoHash></item></channel></rss>`)).toMatchObject([
-    { title: "Example <tag> &lt; 你 &custom;", infoHash: hash },
-  ]);
+  expect(parseNyaaRss(`<rss><channel>
+    <item><title>Malformed hit</title><nyaa:infoHash>not-a-hash</nyaa:infoHash></item>
+    <item><title>Example &lt;tag&gt; &amp;lt; &#x4F60; &custom;</title><nyaa:infoHash>${hash}</nyaa:infoHash><nyaa:seeders>not-a-count</nyaa:seeders></item>
+  </channel></rss>`)).toMatchObject([{ title: "Example <tag> &lt; 你 &custom;", infoHash: hash, seeders: undefined }]);
 });
 
 it("keeps Nyaa magnets when a title has invalid UTF-8 bytes, but still faults on broken XML", async () => {

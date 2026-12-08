@@ -1,8 +1,7 @@
 import type { FaultCode } from "./protocol.js";
 
 export type Fetch = typeof fetch;
-export const UPSTREAM_TIMEOUT = 15_000;
-export const SUBTITLE_BYTES = 4 * 1024 * 1024;
+const UPSTREAM_TIMEOUT = 15_000;
 
 export class UpstreamFault extends Error {
   constructor(readonly code: FaultCode) {
@@ -16,8 +15,21 @@ export function classifyFault(error: unknown): FaultCode {
   return "upstream";
 }
 
+export function upstreamDeadline(disconnected: AbortSignal): AbortSignal {
+  return AbortSignal.any([disconnected, AbortSignal.timeout(UPSTREAM_TIMEOUT)]);
+}
+
+export type UpstreamAdapter = "pansou" | "torrentio" | "nyaa" | "xunlei";
+
+export function warnUpstream(
+  adapter: UpstreamAdapter | "search", status: "fault" | "degraded", reason: FaultCode | "invalid_items" | "item_limit" | "byte_limit", dropped?: number,
+): void {
+  console.warn(JSON.stringify({ adapter, status, reason, dropped }));
+}
+
 export async function upstreamBytes(fetcher: Fetch, url: string | URL, init: RequestInit & { signal: AbortSignal }, cap: number): Promise<Buffer> {
   try {
+    init.signal.throwIfAborted();
     const response = await fetcher(url, { ...init, redirect: "error" });
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
@@ -46,6 +58,7 @@ export async function upstreamBytes(fetcher: Fetch, url: string | URL, init: Req
     } finally {
       reader.releaseLock();
     }
+    init.signal.throwIfAborted();
     return Buffer.concat(chunks, length);
   } catch (error) {
     if (init.signal.aborted) throw init.signal.reason;
@@ -69,6 +82,7 @@ export function utf8Lossy(bytes: Uint8Array): string {
 export async function upstreamJson(fetcher: Fetch, url: string | URL, init: RequestInit & { signal: AbortSignal }, cap: number): Promise<unknown> {
   const bytes = await upstreamBytes(fetcher, url, init, cap);
   try {
+    // Preserve sibling hits when the invalid bytes are confined to a JSON string.
     return JSON.parse(utf8Lossy(bytes));
   } catch {
     throw new UpstreamFault("protocol");

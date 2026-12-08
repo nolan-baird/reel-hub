@@ -47,8 +47,8 @@ const magnetHit = z.strictObject({
   seeders: nonnegativeInt.optional(),
   ...hitFields,
 });
-const mediaHit = z.discriminatedUnion("kind", [shareHit, magnetHit]);
-const subtitleHit = z.strictObject({
+export const mediaHit = z.discriminatedUnion("kind", [shareHit, magnetHit]);
+export const subtitleHit = z.strictObject({
   ref,
   title: z.string().min(1).max(200),
   lang: z.string().min(1).max(80),
@@ -63,11 +63,14 @@ function searchResponse<T extends z.ZodType>(hit: T, cap: number) {
     z.strictObject({ status: z.literal("fault"), results: z.tuple([]), reason: faultCode }),
   ]);
 }
-export const mediaResponse = searchResponse(mediaHit, 500);
-export const subtitleResponse = searchResponse(subtitleHit, 30);
+export const MAX_MEDIA_HITS = 500;
+export const MAX_SUBTITLE_HITS = 30;
+export const SUBTITLE_BYTES = 4 * 1024 * 1024;
+export const mediaResponse = searchResponse(mediaHit, MAX_MEDIA_HITS);
+export const subtitleResponse = searchResponse(subtitleHit, MAX_SUBTITLE_HITS);
 export const fetchResponse = z.strictObject({
   filename: z.string().max(180).regex(/^[^./\\\u0000-\u001f\u007f][^/\\\u0000-\u001f\u007f]*\.(?:srt|ass|ssa|vtt)$/),
-  text: z.string().min(1),
+  text: z.string().min(1).refine((text) => Buffer.byteLength(text, "utf8") <= SUBTITLE_BYTES),
 });
 
 export type Channel = z.infer<typeof channelSchema>;

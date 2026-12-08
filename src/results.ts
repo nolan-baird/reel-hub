@@ -33,5 +33,5 @@ export function deduplicate(hits: MediaHit[]): MediaHit[] {
     const key = hitKey(hit);
     unique.set(key, mergeHit(unique.get(key), hit));
   }
-  return [...unique.values()].slice(0, 500);
+  return [...unique.values()];
 }

@@ -21,14 +21,17 @@ export function normalizeHash(raw: string): string | undefined {
   return bytes.toString("hex");
 }
 
-export function hashFromMagnet(raw: string, hexOnly = false): string | undefined {
-  const url = URL.parse(raw);
-  if (url?.protocol !== "magnet:" || url.hostname || url.pathname) return undefined;
-  for (const xt of url.searchParams.getAll("xt")) {
+export function parseMagnet(raw: string, hexOnly = false): { infoHash: string; displayName: string } | undefined {
+  const value = raw.trim();
+  if (!/^magnet:\?/i.test(value)) return undefined;
+  // Display names often contain unescaped brackets, spaces, or percent signs.
+  // Parse the opaque query directly; a dirty label must not invalidate the hash.
+  const params = new URLSearchParams(value.slice("magnet:?".length).split("#", 1)[0]);
+  for (const xt of params.getAll("xt")) {
     const hash = /^urn:btih:(\w+)$/i.exec(xt)?.[1];
     if (!hash || (hexOnly && hash.length !== 40)) continue;
-    const normalized = normalizeHash(hash);
-    if (normalized) return normalized;
+    const infoHash = normalizeHash(hash);
+    if (infoHash) return { infoHash, displayName: params.get("dn") ?? "" };
   }
   return undefined;
 }
@@ -56,9 +59,14 @@ export function parseShare(raw: string): { brand: ShareBrand; id: string; url: s
   if (!url || url.username || url.password || url.port) return undefined;
   const rule = rules.find((rule) => rule.hosts.test(url.hostname));
   if (!rule) return undefined;
-  const id = rule.brand === "tianyi" && url.pathname === "/web/share"
-    ? url.searchParams.get("code")
-    : (rule.brand === "tianyi" ? /^\/t\/([^/]+)\/?$/ : /^\/s\/([^/]+)\/?$/).exec(url.pathname)?.[1];
+  let id: string | undefined;
+  if (rule.brand === "tianyi" && url.pathname === "/web/share") {
+    const codes = url.searchParams.getAll("code");
+    if (codes.length !== 1) return undefined;
+    [id] = codes;
+  } else {
+    id = (rule.brand === "tianyi" ? /^\/t\/([^/]+)\/?$/ : /^\/s\/([^/]+)\/?$/).exec(url.pathname)?.[1];
+  }
   if (!id || id.length > 128 || !rule.id.test(id)) return undefined;
   const fromQuery = rule.pass.map((key) => passcode(url.searchParams.get(key) ?? "")).find(Boolean);
   const fromFragment =

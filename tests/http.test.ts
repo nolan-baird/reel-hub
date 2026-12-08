@@ -1,6 +1,7 @@
 import { createServer, request } from "node:http";
 import { describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../src/config.js";
+import { manifestSchema, mediaResponse } from "../src/protocol.js";
 import { createHub } from "../src/server.js";
 import { post, serve } from "./fixture.js";
 
@@ -44,11 +45,11 @@ it("advertises capabilities and gates all routes except GET health with Bearer a
     });
   });
   await serve(createHub(loadConfig({ ...off, PANSOU_UPSTREAM_URL: "http://pansou:80/" })), async (base) => {
-    const body = await (await fetch(`${base}/manifest.json`)).json();
+    const body = manifestSchema.parse(await (await fetch(`${base}/manifest.json`)).json());
     expect(body.capabilities).toEqual({ media: ["115", "quark", "uc", "guangya", "123", "tianyi", "magnet"], subtitles: "none" });
   });
   await serve(createHub(loadConfig({ PANSOU_UPSTREAM_URL: " " })), async (base) => {
-    const body = await (await fetch(`${base}/manifest.json`)).json();
+    const body = manifestSchema.parse(await (await fetch(`${base}/manifest.json`)).json());
     expect(body.capabilities).toEqual({ media: ["magnet"], subtitles: "text-v1" });
   });
 });
@@ -202,10 +203,10 @@ describe("search adapters over HTTP", () => {
       await serve(createHub(config, { pansouPollMs: 0 }), async (base) => {
         const response = await post(base, "/search", { keyword, mediaContext: context });
         expect(response.status).toBe(200);
-        const body = await response.json();
+        const body = mediaResponse.parse(await response.json());
         expect(body.status).toBe("ok");
         expect(body.results).toHaveLength(8);
-        expect(body.results.filter((hit: { kind: string }) => hit.kind === "share")).toEqual([
+        expect(body.results.filter((hit) => hit.kind === "share")).toEqual([
           { kind: "share", brand: "115", title: "Index pack", url: "https://115.com/s/ABC", password: "xyz" },
           { kind: "share", brand: "quark", title: "Index pack", url: "https://pan.quark.cn/s/Q1", password: "q" },
           { kind: "share", brand: "uc", title: "Index pack", url: "https://drive.uc.cn/s/U1", password: "u" },
@@ -213,15 +214,15 @@ describe("search adapters over HTTP", () => {
           { kind: "share", brand: "123", title: "Index pack", url: "https://www.123pan.com/s/P-1", password: "p" },
           { kind: "share", brand: "tianyi", title: "Index pack", url: "https://cloud.189.cn/t/T1", password: "t" },
         ]);
-        expect(body.results.filter((hit: { kind: string }) => hit.kind === "magnet")).toEqual([
+        expect(body.results.filter((hit) => hit.kind === "magnet")).toEqual([
           { kind: "magnet", title: "Title & subtitle & more", infoHash: hash, seeders: 2000, sizeBytes: 2684354560, postedAt: "2024-06-23" },
           { kind: "magnet", title: "Title S02 pack", infoHash: otherHash, seeders: 12, sizeBytes: 3000000000 },
         ]);
         expect(requestBodies).toEqual(Array.from({ length: 2 }, () => ({ method: "POST", body: { kw: keyword, res: "all" } })));
         seen.clear();
-        const filtered = await (await post(base, "/search", { keyword, mediaContext: context, channels: ["quark"] })).json();
+        const filtered = mediaResponse.parse(await (await post(base, "/search", { keyword, mediaContext: context, channels: ["quark"] })).json());
         expect(filtered.results).toHaveLength(1);
-        expect(filtered.results[0].brand).toBe("quark");
+        expect(filtered.results[0]).toMatchObject({ brand: "quark" });
         expect([...seen]).toEqual(["/api/search"]);
         seen.clear();
         expect(await (await post(base, "/search", { keyword, mediaContext: context, channels: [] })).json()).toEqual({ status: "ok", results: [] });
@@ -277,42 +278,44 @@ describe("search adapters over HTTP", () => {
       ? { code: 0, data: { total: 0 } }
       : { code: 0, data: { merged_by_type: { quark: [{ ...links[0], password: "best" }, ...links] } } }));
     await serve(createHub(loadConfig({ ...off, PANSOU_UPSTREAM_URL: "http://pansou" }), { fetch: fetcher, pansouPollMs: 0 }), async (base) => {
-      const body = await (await post(base, "/search", { keyword })).json();
+      const body = mediaResponse.parse(await (await post(base, "/search", { keyword })).json());
       expect(body.status).toBe("ok");
       expect(body.results).toHaveLength(500);
-      expect(body.results[0].password).toBe("best");
+      expect(body.results[0]).toMatchObject({ password: "best" });
       expect(attempt).toBe(2);
     });
   });
 
-  it("caps simultaneous outbound upstream fetches across multi-adapter fan-out at 8", async () => {
+  it("caps non-PanSou requests at eight until their response bodies finish", async () => {
     let active = 0;
     let peak = 0;
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
     const fetcher = vi.fn<typeof fetch>(async (input) => {
-      active += 1;
+      active++;
       peak = Math.max(peak, active);
-      try {
-        await gate;
-        const url = new URL(String(input));
-        if (url.pathname === "/api/search") return Response.json({ code: 0, data: { total: 0 } });
-        if (url.pathname.startsWith("/stream/")) return Response.json({ streams: [] });
-        return new Response(rss());
-      } finally {
-        active -= 1;
-      }
+      const body = new URL(String(input)).pathname.startsWith("/stream/") ? '{"streams":[]}' : rss();
+      return new Response(new ReadableStream({
+        async pull(controller) {
+          await gate;
+          active--;
+          controller.enqueue(new TextEncoder().encode(body));
+          controller.close();
+        },
+      }));
     });
-    const config = loadConfig({ ...off, PANSOU_UPSTREAM_URL: "http://pansou", ENABLE_IMDB_MAGNET: "1", ENABLE_NYAA_MAGNET: "1" });
-    await serve(createHub(config, { fetch: fetcher, pansouPollMs: 0 }), async (base) => {
+    const config = loadConfig({ ...off, ENABLE_IMDB_MAGNET: "1", ENABLE_NYAA_MAGNET: "1" });
+    await serve(createHub(config, { fetch: fetcher }), async (base) => {
       const animeQuery = { keyword, mediaContext: { tmdbId: 12, imdbId: context.imdbId, mediaType: "anime", season: 1 } };
-      // 4 inbound searches * 3 adapters = 12 attempted upstream calls; at most 8 may enter fetcher concurrently.
-      const pending = Array.from({ length: 4 }, () => post(base, "/search", animeQuery).then((res) => res.json()));
-      await vi.waitFor(() => expect(active).toBe(8));
-      release();
-      const replies = await Promise.all(pending);
+      const pending = Array.from({ length: 5 }, () => post(base, "/search", animeQuery).then((res) => res.json()));
+      try {
+        expect(await Promise.race(pending)).toMatchObject({ status: "fault", reason: "rate_limited" });
+        expect(active).toBe(8);
+      } finally {
+        release();
+        await Promise.allSettled(pending);
+      }
       expect(peak).toBe(8);
-      expect(replies.some((reply) => reply.reason === "rate_limited")).toBe(true);
     });
   });
 });

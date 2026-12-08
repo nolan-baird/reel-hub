@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { sanitizeSubtitleUrl, SubtitleRefs } from "../src/adapters/xunlei.js";
 import { loadConfig } from "../src/config.js";
+import { fetchResponse, SUBTITLE_BYTES, subtitleResponse } from "../src/protocol.js";
 import { createHub } from "../src/server.js";
 import { decodeSubtitle, validateSubtitle } from "../src/subtitle-text.js";
 import { post, serve } from "./fixture.js";
@@ -28,7 +29,7 @@ it("searches and fetches GB18030 and UTF-16LE over HTTP, never exposing subtitle
       expect(url.pathname).toBe("/oracle/subtitle");
       expect(Object.fromEntries(url.searchParams)).toEqual({ gcid: "", cid: "", name: "Title S02E03" });
       return Response.json({ code: 0, data: [
-        { url: utf16Url, name: "Title.S02E03.srt", languages: ["简体"], score: 2 },
+        { url: utf16Url, name: "Title.S02E03.SRT", languages: ["简体"], score: 2 },
         { url: gbUrl, name: "../Title.S02E03.简英.srt", simple_name: "Title", score: 2 },
         { url: htmlUrl, name: "Title.S02E03.error.srt" },
         { url: tooBigUrl, name: "Title.S02E03.large.srt" },
@@ -49,7 +50,7 @@ it("searches and fetches GB18030 and UTF-16LE over HTTP, never exposing subtitle
   await serve(createHub(loadConfig({}), { fetch: upstream, refs: new SubtitleRefs(() => now) }), async (base) => {
     const response = await post(base, "/subtitles/search", { keyword: "Title", mediaContext: context, episode: 3 });
     expect(response.status).toBe(200);
-    const body = await response.json();
+    const body = subtitleResponse.parse(await response.json());
     expect(body.status).toBe("ok");
     const hits = body.results;
     expect(hits).toHaveLength(4);
@@ -59,10 +60,10 @@ it("searches and fetches GB18030 and UTF-16LE over HTTP, never exposing subtitle
       expect(hit.ref).toMatch(/^[A-Za-z0-9_-]{24}$/);
       expect(hit).not.toHaveProperty("url");
     }
-    expect(new Set(hits.map((hit: { ref: string }) => hit.ref)).size).toBe(4);
-    const gb = await (await post(base, "/subtitles/fetch", { ref: hits[0].ref })).json();
+    expect(new Set(hits.map((hit) => hit.ref)).size).toBe(4);
+    const gb = await (await post(base, "/subtitles/fetch", { ref: hits[0]!.ref })).json();
     expect(gb).toEqual({ filename: "Title.S02E03.简英.srt", text: common.replace("你好", "你好😀") });
-    const utf16 = await (await post(base, "/subtitles/fetch", { ref: hits[1].ref })).json();
+    const utf16 = await (await post(base, "/subtitles/fetch", { ref: hits[1]!.ref })).json();
     expect(utf16).toEqual({ filename: "Title.S02E03.srt", text: common });
     for (const hit of hits.slice(2)) {
       const bad = await post(base, "/subtitles/fetch", { ref: hit.ref });
@@ -74,7 +75,7 @@ it("searches and fetches GB18030 and UTF-16LE over HTTP, never exposing subtitle
     expect(before.status).toBe(404);
     expect(await before.json()).toEqual({ error: "ref_not_found" });
     now += 60 * 60_000;
-    const expired = await post(base, "/subtitles/fetch", { ref: hits[0].ref });
+    const expired = await post(base, "/subtitles/fetch", { ref: hits[0]!.ref });
     expect(expired.status).toBe(404);
     expect(await expired.json()).toEqual({ error: "ref_not_found" });
     expect((await post(base, "/subtitles/fetch", { ref: "https://a.geilijiasu.com/test.srt" })).status).toBe(400);
@@ -107,8 +108,8 @@ it("keeps subtitle filenames well-formed when truncation splits a pair", async (
     ? Response.json({ code: 0, data: [{ url: gbUrl, name: `${stem}😀.srt` }] })
     : new Response(common));
   await serve(createHub(loadConfig({}), { fetch: fetcher }), async (base) => {
-    const search = await (await post(base, "/subtitles/search", { keyword: "Clip" })).json();
-    const response = await post(base, "/subtitles/fetch", { ref: search.results[0].ref });
+    const search = subtitleResponse.parse(await (await post(base, "/subtitles/search", { keyword: "Clip" })).json());
+    const response = await post(base, "/subtitles/fetch", { ref: search.results[0]!.ref });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ filename: `${stem}�.srt`, text: common });
   });
@@ -123,6 +124,39 @@ it("rejects URL lookalikes, credentials, ports, path traversal, and non-text for
     "https://a.sandai.net/line\nbreak.srt", "https://a.sandai.net/b.srt?x=y#",
   ]) expect(sanitizeSubtitleUrl(url), url).toBeUndefined();
   expect(sanitizeSubtitleUrl("https://a.sandai.net/good.ASS?sig=123")?.href).toBe("https://a.sandai.net/good.ASS?sig=123");
+  // Canonicalization must not produce a URL the fetch route would reject later.
+  expect(sanitizeSubtitleUrl(`https://a.sandai.net/${"界".repeat(80)}.srt`)).toBeUndefined();
+});
+
+it("keeps primary subtitle hits when the independent fallback deadline expires", async () => {
+  const deadline = AbortSignal.timeout.bind(AbortSignal);
+  const clocks: AbortController[] = [];
+  const spy = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+    if (ms !== 15_000) return deadline(ms);
+    const clock = new AbortController();
+    clocks.push(clock);
+    return clock.signal;
+  });
+  try {
+    const fetcher: typeof fetch = async (url, init) => {
+      if (new URL(String(url)).searchParams.get("name") === "Title S02E01") {
+        return Response.json({ code: 0, data: [null, { url: "https://[broken" }, { url: gbUrl, name: "Title.S02.srt" }] });
+      }
+      clocks[1]?.abort(new DOMException("simulated fallback timeout", "TimeoutError"));
+      init?.signal?.throwIfAborted();
+      throw new Error("deadline was not forwarded");
+    };
+    await serve(createHub(loadConfig({}), { fetch: fetcher }), async (base) => {
+      const response = await post(base, "/subtitles/search", { keyword: "Title", mediaContext: context });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ status: "ok", results: [{ title: "Title.S02.srt" }] });
+      expect(clocks).toHaveLength(2);
+      expect(clocks[0]?.signal.aborted).toBe(false);
+      expect(clocks[1]?.signal.aborted).toBe(true);
+    });
+  } finally {
+    spy.mockRestore();
+  }
 });
 
 it("handles both endian variants with and without BOM, and validates supported cue formats", () => {
@@ -141,6 +175,17 @@ it("handles both endian variants with and without BOM, and validates supported c
   expect(() => validateSubtitle("bad.vtt", "WEBVTT\n\nbad --> fake")).toThrow();
   expect(() => validateSubtitle("bad.ass", "[Events]\n[V4 Styles]\nDialogue: misplaced")).toThrow();
   expect(() => validateSubtitle("large.srt", common + "好".repeat(1_500_000))).toThrow();
+  expect(() => validateSubtitle("valid.srt", `${common}\n2\n00:00:03,000 --> 00:00:04,000\n`)).not.toThrow();
+  expect(() => validateSubtitle("empty.srt", crlf)).toThrow("protocol");
+  // A malformed declared encoding must not silently become a different one.
+  expect(() => decodeSubtitle(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), gbBytes]))).toThrow("protocol");
+});
+
+it("enforces the subtitle text byte budget in the response schema", () => {
+  const filename = "clip.srt";
+  const text = "界".repeat(Math.floor(SUBTITLE_BYTES / 3));
+  expect(fetchResponse.safeParse({ filename, text }).success).toBe(true);
+  expect(fetchResponse.safeParse({ filename, text: text + "界" }).success).toBe(false);
 });
 
 it("keeps only the latest 4096 refs and expires them at the hour boundary", () => {
